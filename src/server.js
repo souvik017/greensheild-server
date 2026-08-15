@@ -30,10 +30,11 @@ const allowedOrigins = [
 app.use(
   cors({
     origin(origin, callback) {
-      if (!origin || allowedOrigins.includes(origin)) {
+      if (!origin || allowedOrigins.includes(origin) || allowedOrigins.includes('*')) {
         callback(null, true);
         return;
       }
+      console.warn(`CORS: origin not allowed -> ${origin}`);
       callback(new Error('Not allowed by CORS'));
     },
     credentials: true,
