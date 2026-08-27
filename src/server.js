@@ -24,6 +24,7 @@ const allowedOrigins = [
   'http://localhost:5173',
   'http://127.0.0.1:5173',
   'https://greenshieldhomesolutions.netlify.app',
+  'https://greenshieldhomesolutions.in',
   ...(env.CORS_ORIGINS ? env.CORS_ORIGINS.split(',').map((origin) => origin.trim()) : []),
 ].filter(Boolean);
 
