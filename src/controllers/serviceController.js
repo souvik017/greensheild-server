@@ -1,7 +1,8 @@
 const { Service } = require('../models/Service');
 const { translateText, slugify } = require('../utils/translate');
 
-const PUBLIC_STATUSES = ['active', 'comingSoon', 'inactive'];
+// Inactive, locked, and disabled services are admin-only records.
+const PUBLIC_STATUSES = ['active', 'comingSoon'];
 
 async function ensureUniqueSlug(body, existingId) {
   const base = body.slug || slugify(body.nameEn || 'service');

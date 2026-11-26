@@ -18,7 +18,18 @@ function getISTDayRange(dateStr) {
     day = new Date(now.getTime() + IST_OFFSET_MINUTES * 60 * 1000).toISOString().slice(0, 10);
   }
   const cleanDay = String(day).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDay)) {
+    const error = new Error('Date must use YYYY-MM-DD format');
+    error.statusCode = 400;
+    throw error;
+  }
   const start = new Date(`${cleanDay}T00:00:00+05:30`);
+  const calendarDate = new Date(`${cleanDay}T00:00:00Z`);
+  if (Number.isNaN(start.getTime()) || calendarDate.toISOString().slice(0, 10) !== cleanDay) {
+    const error = new Error('Invalid calendar date');
+    error.statusCode = 400;
+    throw error;
+  }
   const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
   return { start, end };
 }

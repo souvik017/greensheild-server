@@ -2,6 +2,13 @@ const { Enquiry } = require('../models/Enquiry');
 const { Appointment } = require('../models/Appointment');
 const { Invoice } = require('../models/Invoice');
 const { Service } = require('../models/Service');
+const { DEFAULT_COMPANY_ID, getCompany, companyQuery } = require('../utils/companies');
+const { Customer } = require('../models/Customer');
+const { getISTDayRange } = require('../utils/dateRange');
+
+const applyCompanyFilter = (query, companyId) => {
+  Object.assign(query, companyQuery(companyId));
+};
 
 function createEnquiry(req, res, next) {
   Promise.resolve()
@@ -9,6 +16,11 @@ function createEnquiry(req, res, next) {
       const { fullName, phone, location } = req.body;
       if (!fullName || !phone || !location) {
         res.status(400).json({ success: false, message: 'Missing required fields' });
+        return;
+      }
+
+      if (req.body.companyId && !getCompany(req.body.companyId)) {
+        res.status(400).json({ success: false, message: 'Invalid companyId' });
         return;
       }
 
@@ -24,7 +36,10 @@ function createEnquiry(req, res, next) {
         ? [serviceId]
         : [];
 
+      const companyId = getCompany(req.body.companyId)?.id || DEFAULT_COMPANY_ID;
+
       const newEnquiry = await Enquiry.create({
+        companyId,
         fullName,
         phone,
         email: req.body.email,
@@ -38,6 +53,21 @@ function createEnquiry(req, res, next) {
         activityLog: [{ status: 'new', note: 'Enquiry submitted' }],
       });
 
+      // Keep enquiry submission reliable even if the optional customer summary cannot be updated.
+      try {
+        await Customer.findOneAndUpdate(
+          { companyId, phone: String(phone).trim() },
+          {
+            $set: { fullName, email: req.body.email, location, lastContactAt: new Date() },
+            $inc: { enquiryCount: 1 },
+            $setOnInsert: { phone: String(phone).trim() },
+          },
+          { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true }
+        );
+      } catch (customerError) {
+        req.log?.warn?.({ err: customerError }, 'Customer summary update failed after enquiry creation');
+      }
+
       res.status(201).json({ success: true, data: newEnquiry });
     })
     .catch(next);
@@ -48,25 +78,31 @@ function getEnquiries(req, res, next) {
     .then(async () => {
       const { status, category, serviceId, dateFrom, dateTo, search, page = '1', limit = '10' } = req.query;
       const query = {};
+      applyCompanyFilter(query, req.query.companyId);
 
+      if (status && !['new', 'follow-up', 'confirmed', 'cancelled'].includes(status)) {
+        res.status(400).json({ success: false, message: 'Invalid enquiry status' });
+        return;
+      }
       if (status) query.status = status;
       if (category) query.category = category;
       if (serviceId) query.serviceId = serviceId;
       if (dateFrom || dateTo) {
         query.createdAt = {};
-        if (dateFrom) query.createdAt.$gte = new Date(String(dateFrom));
-        if (dateTo) query.createdAt.$lte = new Date(String(dateTo));
+        if (dateFrom) query.createdAt.$gte = getISTDayRange(dateFrom).start;
+        if (dateTo) query.createdAt.$lt = getISTDayRange(dateTo).end;
       }
       if (search) {
+        const safeSearch = String(search).slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         query.$or = [
-          { fullName: { $regex: search, $options: 'i' } },
-          { phone: { $regex: search, $options: 'i' } },
-          { email: { $regex: search, $options: 'i' } },
+          { fullName: { $regex: safeSearch, $options: 'i' } },
+          { phone: { $regex: safeSearch, $options: 'i' } },
+          { email: { $regex: safeSearch, $options: 'i' } },
         ];
       }
 
-      const pageNum = parseInt(String(page), 10);
-      const limitNum = parseInt(String(limit), 10);
+      const pageNum = Math.max(1, Number.parseInt(String(page), 10) || 1);
+      const limitNum = Math.min(100, Math.max(1, Number.parseInt(String(limit), 10) || 10));
       const startIndex = (pageNum - 1) * limitNum;
 
       const enquiries = await Enquiry.find(query)
@@ -96,10 +132,14 @@ function getEnquiries(req, res, next) {
 function getEnquiryById(req, res, next) {
   Promise.resolve()
     .then(async () => {
-      const enquiry = await Enquiry.findById(req.params.id)
+      const enquiry = await Enquiry.findOne({ _id: req.params.id, ...companyQuery(req.query.companyId) })
         .populate('serviceId')
         .populate('serviceIds');
       if (!enquiry) {
+        res.status(404).json({ success: false, message: 'Enquiry not found' });
+        return;
+      }
+      if (req.query.companyId && req.query.companyId !== 'all' && enquiry.companyId && enquiry.companyId !== req.query.companyId) {
         res.status(404).json({ success: false, message: 'Enquiry not found' });
         return;
       }
@@ -137,8 +177,8 @@ function updateEnquiryStatus(req, res, next) {
 
       const activityNote = note || notes || `Status updated to ${status}`;
 
-      const enquiry = await Enquiry.findByIdAndUpdate(
-        req.params.id,
+      const enquiry = await Enquiry.findOneAndUpdate(
+        { _id: req.params.id, ...companyQuery(req.query.companyId) },
         {
           $set: updateData,
           $push: { activityLog: { status, note: activityNote } },
@@ -159,8 +199,12 @@ function updateEnquiryStatus(req, res, next) {
 function deleteEnquiry(req, res, next) {
   Promise.resolve()
     .then(async () => {
-      const enquiry = await Enquiry.findById(req.params.id);
+      const enquiry = await Enquiry.findOne({ _id: req.params.id, ...companyQuery(req.query.companyId) });
       if (!enquiry) {
+        res.status(404).json({ success: false, message: 'Enquiry not found' });
+        return;
+      }
+      if (req.query.companyId && req.query.companyId !== 'all' && enquiry.companyId && enquiry.companyId !== req.query.companyId) {
         res.status(404).json({ success: false, message: 'Enquiry not found' });
         return;
       }
@@ -188,8 +232,12 @@ function confirmEnquiry(req, res, next) {
         res.status(400).json({ success: false, message: 'Scheduled date and time are required' });
         return;
       }
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(scheduledTime))) {
+        res.status(400).json({ success: false, message: 'scheduledTime must use HH:mm format' });
+        return;
+      }
 
-      const enquiry = await Enquiry.findById(req.params.id);
+      const enquiry = await Enquiry.findOne({ _id: req.params.id, ...companyQuery(req.query.companyId) });
       if (!enquiry) {
         res.status(404).json({ success: false, message: 'Enquiry not found' });
         return;
@@ -232,6 +280,7 @@ function confirmEnquiry(req, res, next) {
       }
 
       const appointment = await Appointment.create({
+        companyId: enquiry.companyId || DEFAULT_COMPANY_ID,
         enquiryId: enquiry._id,
         customerSnapshot: {
           name: enquiry.fullName,

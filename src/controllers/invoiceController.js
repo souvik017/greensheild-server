@@ -1,5 +1,8 @@
 const { Invoice } = require('../models/Invoice');
 const { Appointment } = require('../models/Appointment');
+const { companyQuery } = require('../utils/companies');
+const { companySnapshot: getCompanySnapshot } = require('./businessController');
+const { getISTDayRange } = require('../utils/dateRange');
 
 function generateInvoiceNumber(sequence) {
   const year = new Date().getFullYear();
@@ -48,17 +51,53 @@ function buildInvoiceItems(req) {
   };
 }
 
+function normalizeTerms(termsRaw) {
+  if (Array.isArray(termsRaw)) return termsRaw.map((line) => String(line).trim()).filter(Boolean);
+  if (typeof termsRaw === 'string' && termsRaw.trim()) return termsRaw.split('\n').map((line) => line.trim()).filter(Boolean);
+  return undefined;
+}
+
+async function saveInvoiceWithUniqueNumber(invoiceBody) {
+  const year = new Date().getFullYear();
+  const yearPrefix = `INV-${year}-`;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const latestInvoice = await Invoice.findOne({ invoiceNumber: { $regex: `^${yearPrefix}` } })
+      .sort({ invoiceNumber: -1 })
+      .select('invoiceNumber')
+      .lean();
+    const latestSequence = Number(latestInvoice?.invoiceNumber?.slice(yearPrefix.length)) || 0;
+    try {
+      return await Invoice.create({ ...invoiceBody, invoiceNumber: generateInvoiceNumber(latestSequence + 1) });
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      if (attempt === 4) {
+        throw Object.assign(new Error('Could not allocate a unique invoice number. Please try again.'), { statusCode: 409 });
+      }
+    }
+  }
+  throw Object.assign(new Error('Could not allocate a unique invoice number. Please try again.'), { statusCode: 409 });
+}
+
+function invoiceFormatFor(companyId, requestedFormat) {
+  if (['home-solutions', 'pest-control', 'general'].includes(requestedFormat)) return requestedFormat;
+  return companyId === 'greenshield-pest' ? 'pest-control' : 'home-solutions';
+}
+
 function createInvoice(req, res, next) {
   Promise.resolve()
     .then(async () => {
-      const appointment = await Appointment.findById(req.params.id)
+      const appointment = await Appointment.findOne({ _id: req.params.id, ...companyQuery(req.query.companyId) })
         .populate('enquiryId', 'fullName phone email location')
-        .populate('serviceId', 'nameEn category shortDescription longDescription');
+        .populate('serviceId', 'nameEn category shortDescription longDescription')
+        .populate('serviceIds', 'nameEn nameHi nameBn category shortDescription longDescription');
 
       if (!appointment) {
         res.status(404).json({ success: false, message: 'Appointment not found' });
         return;
       }
+      const appointmentCompanyId = appointment.companyId || 'greenshield';
+      const invoiceCompanyId = req.body.companyId || appointmentCompanyId;
+      companyQuery(invoiceCompanyId);
 
       let itemsData;
       try {
@@ -81,12 +120,8 @@ function createInvoice(req, res, next) {
 
       const year = new Date().getFullYear();
       const yearPrefix = `INV-${year}-`;
-      const existingInYear = await Invoice.countDocuments({
-        invoiceNumber: { $regex: `^${yearPrefix}` },
-      });
-      let sequence = existingInYear + 1;
 
-            const bodyCustomer = req.body.customer && typeof req.body.customer === 'object' ? req.body.customer : {};
+      const bodyCustomer = req.body.customer && typeof req.body.customer === 'object' ? req.body.customer : {};
       const customerSnapshot = {
         name: String(bodyCustomer.name || '').trim() || appointment.customerSnapshot?.name || appointment.enquiryId?.fullName,
         phone: String(bodyCustomer.phone || '').trim() || appointment.customerSnapshot?.phone || appointment.enquiryId?.phone,
@@ -102,13 +137,15 @@ function createInvoice(req, res, next) {
       };
 
       const invoiceBody = {
-        invoiceNumber: generateInvoiceNumber(sequence),
+        companyId: invoiceCompanyId,
+        companySnapshot: await getCompanySnapshot(invoiceCompanyId),
+        invoiceFormat: invoiceFormatFor(invoiceCompanyId, req.body.invoiceFormat),
         appointmentId: appointment._id,
         customerSnapshot,
         serviceSnapshot,
         totalAmount,
         notes: req.body.notes,
-        status: req.body.status || 'issued',
+        status: req.body.paymentStatus === 'PAID' ? 'paid' : req.body.status || 'issued',
         paymentStatus: req.body.paymentStatus === 'PAID' ? 'PAID' : 'UNPAID',
         dueDate: req.body.dueDate ? new Date(String(req.body.dueDate)) : undefined,
       };
@@ -119,35 +156,67 @@ function createInvoice(req, res, next) {
         invoiceBody.gstRate = itemsData.gstRate;
         invoiceBody.gstAmount = itemsData.gstAmount;
         invoiceBody.gstNumber = String(req.body.gstNumber || '').trim() || undefined;
-        const termsRaw = req.body.terms;
-        let termsArr;
-        if (Array.isArray(termsRaw)) {
-          termsArr = termsRaw.map((line) => String(line).trim()).filter(Boolean);
-        } else if (typeof termsRaw === 'string' && termsRaw.trim()) {
-          termsArr = termsRaw.split('\n').map((line) => line.trim()).filter(Boolean);
-        }
-        invoiceBody.terms = termsArr && termsArr.length > 0 ? termsArr : undefined;
+        invoiceBody.terms = normalizeTerms(req.body.terms);
       }
 
-      let invoice = await Invoice.create(invoiceBody).catch((err) => {
-        if (err.code === 11000) {
-          return null;
-        }
-        throw err;
-      });
-
-      if (!invoice) {
-        const retryCount = await Invoice.countDocuments({
-          invoiceNumber: { $regex: `^${yearPrefix}` },
-        });
-        invoice = await Invoice.create({
-          ...invoiceBody,
-          invoiceNumber: generateInvoiceNumber(retryCount + 1),
-        });
-      }
+      const invoice = await saveInvoiceWithUniqueNumber(invoiceBody);
 
       await Appointment.findByIdAndUpdate(appointment._id, { status: 'completed' }, { new: true });
 
+      res.status(201).json({ success: true, data: invoice });
+    })
+    .catch(next);
+}
+
+function createInvoiceForCustomer(req, res, next) {
+  Promise.resolve()
+    .then(async () => {
+      const companyId = req.body.companyId || 'greenshield';
+      companyQuery(companyId); // validates the requested company before saving.
+      const customer = req.body.customer && typeof req.body.customer === 'object' ? req.body.customer : {};
+      const customerSnapshot = {
+        name: String(customer.name || '').trim(),
+        phone: String(customer.phone || '').trim(),
+        email: String(customer.email || '').trim(),
+        location: String(customer.location || '').trim(),
+        gstin: String(customer.gstin || '').trim(),
+      };
+      if (!customerSnapshot.name || !customerSnapshot.phone) {
+        res.status(400).json({ success: false, message: 'Customer name and phone are required' });
+        return;
+      }
+
+      let itemsData;
+      try {
+        itemsData = buildInvoiceItems(req);
+      } catch (error) {
+        res.status(error.statusCode || 400).json({ success: false, message: error.message });
+        return;
+      }
+      if (!itemsData) {
+        res.status(400).json({ success: false, message: 'Add at least one invoice item' });
+        return;
+      }
+
+      const paymentStatus = String(req.body.paymentStatus || 'UNPAID').toUpperCase() === 'PAID' ? 'PAID' : 'UNPAID';
+      const invoice = await saveInvoiceWithUniqueNumber({
+        companyId,
+        companySnapshot: await getCompanySnapshot(companyId),
+        invoiceFormat: invoiceFormatFor(companyId, req.body.invoiceFormat),
+        customerSnapshot,
+        serviceSnapshot: { name: itemsData.items[0]?.description },
+        items: itemsData.items,
+        subtotal: itemsData.subtotal,
+        gstRate: itemsData.gstRate,
+        gstAmount: itemsData.gstAmount,
+        totalAmount: itemsData.totalAmount,
+        gstNumber: String(req.body.gstNumber || '').trim() || undefined,
+        notes: req.body.notes,
+        terms: normalizeTerms(req.body.terms),
+        dueDate: req.body.dueDate ? new Date(String(req.body.dueDate)) : undefined,
+        paymentStatus,
+        status: paymentStatus === 'PAID' ? 'paid' : 'issued',
+      });
       res.status(201).json({ success: true, data: invoice });
     })
     .catch(next);
@@ -158,12 +227,13 @@ function getInvoices(req, res, next) {
     .then(async () => {
       const { appointmentId, status, dateFrom, dateTo } = req.query;
       const query = {};
+      Object.assign(query, companyQuery(req.query.companyId));
       if (appointmentId) query.appointmentId = appointmentId;
       if (status) query.status = status;
       if (dateFrom || dateTo) {
         query.generatedAt = {};
-        if (dateFrom) query.generatedAt.$gte = new Date(String(dateFrom));
-        if (dateTo) query.generatedAt.$lte = new Date(String(dateTo));
+        if (dateFrom) query.generatedAt.$gte = getISTDayRange(dateFrom).start;
+        if (dateTo) query.generatedAt.$lt = getISTDayRange(dateTo).end;
       }
 
       const invoices = await Invoice.find(query)
@@ -178,7 +248,7 @@ function getInvoices(req, res, next) {
 function getInvoiceById(req, res, next) {
   Promise.resolve()
     .then(async () => {
-      const invoice = await Invoice.findById(req.params.id).populate({
+      const invoice = await Invoice.findOne({ _id: req.params.id, ...companyQuery(req.query.companyId) }).populate({
         path: 'appointmentId',
         select: 'scheduledDate scheduledTime status enquiryId serviceId',
         populate: [
@@ -191,6 +261,10 @@ function getInvoiceById(req, res, next) {
         res.status(404).json({ success: false, message: 'Invoice not found' });
         return;
       }
+      if (req.query.companyId && req.query.companyId !== 'all' && invoice.companyId && invoice.companyId !== req.query.companyId) {
+        res.status(404).json({ success: false, message: 'Invoice not found' });
+        return;
+      }
 
       res.status(200).json({ success: true, data: invoice });
     })
@@ -200,7 +274,7 @@ function getInvoiceById(req, res, next) {
 function deleteInvoice(req, res, next) {
   Promise.resolve()
     .then(async () => {
-      const invoice = await Invoice.findByIdAndDelete(req.params.id);
+      const invoice = await Invoice.findOneAndDelete({ _id: req.params.id, ...companyQuery(req.query.companyId) });
       if (!invoice) {
         res.status(404).json({ success: false, message: 'Invoice not found' });
         return;
@@ -210,9 +284,33 @@ function deleteInvoice(req, res, next) {
     .catch(next);
 }
 
+function updateInvoicePaymentStatus(req, res, next) {
+  Promise.resolve()
+    .then(async () => {
+      const paymentStatus = String(req.body.paymentStatus || '').toUpperCase();
+      if (!['PAID', 'UNPAID'].includes(paymentStatus)) {
+        res.status(400).json({ success: false, message: 'Payment status must be PAID or UNPAID' });
+        return;
+      }
+      const invoice = await Invoice.findOneAndUpdate(
+        { _id: req.params.id, ...companyQuery(req.query.companyId) },
+        { paymentStatus, status: paymentStatus === 'PAID' ? 'paid' : 'issued' },
+        { new: true, runValidators: true }
+      );
+      if (!invoice) {
+        res.status(404).json({ success: false, message: 'Invoice not found' });
+        return;
+      }
+      res.status(200).json({ success: true, data: invoice });
+    })
+    .catch(next);
+}
+
 module.exports = {
   createInvoice,
+  createInvoiceForCustomer,
   getInvoices,
   getInvoiceById,
   deleteInvoice,
+  updateInvoicePaymentStatus,
 };

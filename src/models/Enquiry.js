@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { DEFAULT_COMPANY_ID } = require('../utils/companies');
 
 const activityLogSchema = new mongoose.Schema({
   status: { type: String, required: true },
@@ -8,6 +9,7 @@ const activityLogSchema = new mongoose.Schema({
 
 const enquirySchema = new mongoose.Schema(
   {
+    companyId: { type: String, enum: ['greenshield', 'greenshield-pest'], default: DEFAULT_COMPANY_ID, index: true },
     fullName: { type: String, required: true },
     phone: { type: String, required: true },
     email: { type: String },

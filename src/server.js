@@ -15,6 +15,7 @@ const appointmentRoutes = require('./routes/appointmentRoutes');
 const invoiceRoutes = require('./routes/invoiceRoutes');
 const dashboardRoutes = require('./routes/dashboardRoutes');
 const uploadRoutes = require('./routes/uploadRoutes');
+const businessRoutes = require('./routes/businessRoutes');
 
 const app = express();
 
@@ -52,6 +53,7 @@ app.use('/api', appointmentRoutes);
 app.use('/api', invoiceRoutes);
 app.use('/api', dashboardRoutes);
 app.use('/api', uploadRoutes);
+app.use('/api', businessRoutes);
 
 app.get('/api/health', (req, res) => {
   res.status(200).json({ success: true, message: 'GreenShield API is running' });

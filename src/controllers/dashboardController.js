@@ -2,19 +2,25 @@ const { Enquiry } = require('../models/Enquiry');
 const { Appointment } = require('../models/Appointment');
 const { Service } = require('../models/Service');
 const { getISTDayRange } = require('../utils/dateRange');
+const { companyQuery } = require('../utils/companies');
 
 function getStats(req, res, next) {
   Promise.resolve()
     .then(async () => {
-      const totalEnquiries = await Enquiry.countDocuments();
-      const newEnquiries = await Enquiry.countDocuments({ status: 'new' });
+      const selectedCompany = companyQuery(req.query.companyId);
+      const enquiryFilter = { ...selectedCompany };
+      const appointmentFilter = { ...selectedCompany };
+      const totalEnquiries = await Enquiry.countDocuments(enquiryFilter);
+      const newEnquiries = await Enquiry.countDocuments({ ...enquiryFilter, status: 'new' });
       const confirmedAppointments = await Appointment.countDocuments({
+        ...appointmentFilter,
         status: { $in: ['scheduled', 'in-progress', 'completed'] },
       });
 
       const conversionRate = totalEnquiries > 0 ? (confirmedAppointments / totalEnquiries) * 100 : 0;
 
       const enquiriesByCategory = await Enquiry.aggregate([
+        { $match: enquiryFilter },
         { $group: { _id: '$category', count: { $sum: 1 } } },
         { $project: { category: '$_id', count: 1, _id: 0 } },
         { $sort: { count: -1 } },
@@ -24,7 +30,7 @@ function getStats(req, res, next) {
       thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
       const enquiriesOverTime = await Enquiry.aggregate([
-        { $match: { createdAt: { $gte: thirtyDaysAgo } } },
+        { $match: { ...enquiryFilter, createdAt: { $gte: thirtyDaysAgo } } },
         {
           $group: {
             _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
@@ -38,6 +44,7 @@ function getStats(req, res, next) {
       const next7Days = new Date();
       next7Days.setDate(next7Days.getDate() + 7);
       const upcomingAppointments = await Appointment.find({
+        ...appointmentFilter,
         scheduledDate: { $gte: new Date(), $lte: next7Days },
         status: 'scheduled',
       })
@@ -72,6 +79,7 @@ function getAppointmentsForDay(req, res, next) {
       const { start, end } = getISTDayRange(req.query.date);
 
       const appointments = await Appointment.find({
+        ...companyQuery(req.query.companyId),
         scheduledDate: { $gte: start, $lt: end },
       })
         .populate('serviceId', 'nameEn nameHi nameBn category')

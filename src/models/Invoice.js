@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { DEFAULT_COMPANY_ID } = require('../utils/companies');
 
 const customerSnapshotSchema = new mongoose.Schema({
   name: { type: String },
@@ -24,8 +25,25 @@ const invoiceItemSchema = new mongoose.Schema({
 
 const invoiceSchema = new mongoose.Schema(
   {
+    companyId: { type: String, enum: ['greenshield', 'greenshield-pest'], default: DEFAULT_COMPANY_ID, index: true },
+    companySnapshot: {
+      name: String,
+      phone: String,
+      email: String,
+      address: String,
+      gstin: String,
+      website: String,
+      bankDetails: {
+        bankName: String,
+        branch: String,
+        accountName: String,
+        accountNumber: String,
+        ifsc: String,
+      },
+    },
     invoiceNumber: { type: String, required: true, unique: true },
-    appointmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment', required: true },
+    invoiceFormat: { type: String, enum: ['home-solutions', 'pest-control', 'general'], default: 'home-solutions' },
+    appointmentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Appointment' },
     customerSnapshot: { type: customerSnapshotSchema },
     serviceSnapshot: { type: serviceSnapshotSchema },
     items: { type: [invoiceItemSchema], default: [] },

@@ -11,4 +11,13 @@ const enquiryRateLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-module.exports = { enquiryRateLimiter };
+const adminLoginRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  skipSuccessfulRequests: true,
+  message: { success: false, message: 'Too many login attempts. Please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+module.exports = { enquiryRateLimiter, adminLoginRateLimiter };

@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { DEFAULT_COMPANY_ID } = require('../utils/companies');
 
 const customerSnapshotSchema = new mongoose.Schema({
   name: { type: String, required: true },
@@ -19,6 +20,7 @@ const serviceSnapshotSchema = new mongoose.Schema({
 
 const appointmentSchema = new mongoose.Schema(
   {
+    companyId: { type: String, enum: ['greenshield', 'greenshield-pest'], default: DEFAULT_COMPANY_ID, index: true },
     enquiryId: { type: mongoose.Schema.Types.ObjectId, ref: 'Enquiry', required: true },
     customerSnapshot: { type: customerSnapshotSchema, required: true },
     serviceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Service' },

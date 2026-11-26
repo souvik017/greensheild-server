@@ -9,24 +9,19 @@ async function ensureAdminAccount() {
 
   const { Admin } = require('../models/Admin');
   const email = env.ADMIN_EMAIL.trim().toLowerCase();
-  const passwordHash = await bcrypt.hash(env.ADMIN_PASSWORD, 10);
+  const existingAdmin = await Admin.findOne({ email }).select('_id');
+  // Provision the initial account once. Do not silently reset an administrator's
+  // password every time the API process restarts.
+  if (existingAdmin) return;
 
-  await Admin.findOneAndUpdate(
-    { email },
-    {
-      $set: {
-        name: env.ADMIN_NAME,
-        email,
-        passwordHash,
-        role: 'superadmin',
-      },
-    },
-    {
-      upsert: true,
-      new: true,
-      setDefaultsOnInsert: true,
-    }
-  );
+  const passwordHash = await bcrypt.hash(env.ADMIN_PASSWORD, 10);
+  await Admin.create({
+    name: env.ADMIN_NAME,
+    email,
+    username: email.split('@')[0],
+    passwordHash,
+    role: 'superadmin',
+  });
 }
 
 async function connectDB() {
