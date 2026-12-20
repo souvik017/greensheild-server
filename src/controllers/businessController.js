@@ -95,6 +95,13 @@ function createQuotation(req, res, next) {
   Promise.resolve().then(async () => {
     const companyId = allowedCompany(req) || 'greenshield';
     const company = await companySnapshot(companyId);
+    if (typeof req.body.documentHtml === 'string') {
+      const documentHtml = req.body.documentHtml;
+      if (!documentHtml.trim() || documentHtml.length > 1000000) throw fail(400, 'Enter quotation content within the size limit');
+      const data = await Quotation.create({ quoteNumber: await makeNumber(Quotation, 'quoteNumber', 'QUO'), companyId, companySnapshot: company, documentHtml, subtotal: 0, totalAmount: 0 });
+      res.status(201).json({ success: true, data });
+      return;
+    }
     const customer = req.body.customer || {};
     if (!customer.name || !customer.phone) throw fail(400, 'Customer name and phone are required');
     const requestedOptions = Array.isArray(req.body.pricingOptions) ? req.body.pricingOptions : [];
@@ -148,6 +155,16 @@ function createQuotation(req, res, next) {
 function deleteQuotation(req, res, next) {
   Quotation.findOneAndDelete({ _id: req.params.id, ...companyQuery(req.query.companyId) })
     .then((data) => data ? res.json({ success: true, data }) : res.status(404).json({ success: false, message: 'Quotation not found' })).catch(next);
+}
+
+function updateQuotationDocument(req, res, next) {
+  Promise.resolve().then(async () => {
+    const documentHtml = req.body.documentHtml;
+    if (typeof documentHtml !== 'string' || !documentHtml.trim() || documentHtml.length > 1000000) throw fail(400, 'Enter quotation content within the size limit');
+    const quotation = await Quotation.findOneAndUpdate({ _id: req.params.id, ...companyQuery(req.query.companyId) }, { documentHtml }, { new: true, runValidators: true });
+    if (!quotation) throw fail(404, 'Quotation not found');
+    res.json({ success: true, data: quotation });
+  }).catch(next);
 }
 
 function updateQuotationStatus(req, res, next) {
@@ -276,4 +293,4 @@ function deleteExpense(req, res, next) {
     .then((data) => data ? res.json({ success: true, data }) : res.status(404).json({ success: false, message: 'Transaction not found' })).catch(next);
 }
 
-module.exports = { getCompanies, updateCompanyProfile, getCustomers, getQuotations, createQuotation, updateQuotationStatus, deleteQuotation, getInventory, createInventoryItem, updateInventoryItem, addInventoryMovement, createExpense, getExpenses, updateExpense, deleteExpense, companySnapshot };
+module.exports = { getCompanies, updateCompanyProfile, getCustomers, getQuotations, createQuotation, updateQuotationDocument, updateQuotationStatus, deleteQuotation, getInventory, createInventoryItem, updateInventoryItem, addInventoryMovement, createExpense, getExpenses, updateExpense, deleteExpense, companySnapshot };

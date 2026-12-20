@@ -1,4 +1,6 @@
 const { Invoice } = require('../models/Invoice');
+const { Service } = require('../models/Service');
+const mongoose = require('mongoose');
 const { Appointment } = require('../models/Appointment');
 const { companyQuery } = require('../utils/companies');
 const { companySnapshot: getCompanySnapshot } = require('./businessController');
@@ -13,11 +15,32 @@ function round2(value) {
   return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 }
 
-function buildInvoiceItems(req) {
+function normalizePayments(raw, total) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > 2) throw Object.assign(new Error('An invoice can have at most two payments'), { statusCode: 400 });
+  const payments = raw.map((payment) => {
+    const date = new Date(payment.date);
+    const mode = String(payment.mode || '').trim();
+    const amount = round2(Number(payment.amount));
+    if (!payment.date || Number.isNaN(date.getTime()) || !mode || !Number.isFinite(amount) || amount <= 0) {
+      throw Object.assign(new Error('Each payment needs a valid date, mode and positive amount'), { statusCode: 400 });
+    }
+    return { date, mode, amount };
+  });
+  if (round2(payments.reduce((sum, payment) => sum + payment.amount, 0)) > total) {
+    throw Object.assign(new Error('Payments cannot exceed the invoice total'), { statusCode: 400 });
+  }
+  return payments;
+}
+
+async function buildInvoiceItems(req) {
   const raw = Array.isArray(req.body.items) ? req.body.items : [];
 
   if (raw.length === 0) return null;
 
+  const serviceIds = [...new Set(raw.map((item) => item.serviceId).filter((id) => id && mongoose.isValidObjectId(id)).map(String))];
+  const services = serviceIds.length ? await Service.find({ _id: { $in: serviceIds } }).select('hsnSac').lean() : [];
+  const serviceCodes = new Map(services.map((service) => [String(service._id), service.hsnSac]));
   const items = raw.map((item) => {
     const description = String(item.description || '').trim();
     const quantity = Math.max(1, Math.floor(Number(item.quantity) || 1));
@@ -32,6 +55,7 @@ function buildInvoiceItems(req) {
       unitPrice,
       amount: round2(quantity * unitPrice),
       serviceId: item.serviceId || undefined,
+      hsnSac: item.serviceId ? serviceCodes.get(String(item.serviceId)) || undefined : undefined,
     };
   });
 
@@ -101,7 +125,7 @@ function createInvoice(req, res, next) {
 
       let itemsData;
       try {
-        itemsData = buildInvoiceItems(req);
+        itemsData = await buildInvoiceItems(req);
       } catch (err) {
         res.status(err.statusCode || 400).json({ success: false, message: err.message });
         return;
@@ -149,6 +173,12 @@ function createInvoice(req, res, next) {
         paymentStatus: req.body.paymentStatus === 'PAID' ? 'PAID' : 'UNPAID',
         dueDate: req.body.dueDate ? new Date(String(req.body.dueDate)) : undefined,
       };
+      invoiceBody.payments = normalizePayments(req.body.payments, totalAmount);
+      if (invoiceBody.payments.length) {
+        const paid = round2(invoiceBody.payments.reduce((sum, payment) => sum + payment.amount, 0)) >= totalAmount;
+        invoiceBody.paymentStatus = paid ? 'PAID' : 'UNPAID';
+        invoiceBody.status = paid ? 'paid' : 'issued';
+      }
 
       if (itemsData) {
         invoiceBody.items = itemsData.items;
@@ -188,7 +218,7 @@ function createInvoiceForCustomer(req, res, next) {
 
       let itemsData;
       try {
-        itemsData = buildInvoiceItems(req);
+        itemsData = await buildInvoiceItems(req);
       } catch (error) {
         res.status(error.statusCode || 400).json({ success: false, message: error.message });
         return;
@@ -199,6 +229,8 @@ function createInvoiceForCustomer(req, res, next) {
       }
 
       const paymentStatus = String(req.body.paymentStatus || 'UNPAID').toUpperCase() === 'PAID' ? 'PAID' : 'UNPAID';
+      const payments = normalizePayments(req.body.payments, itemsData.totalAmount);
+      const effectiveStatus = payments.length ? (round2(payments.reduce((sum, payment) => sum + payment.amount, 0)) >= itemsData.totalAmount ? 'PAID' : 'UNPAID') : paymentStatus;
       const invoice = await saveInvoiceWithUniqueNumber({
         companyId,
         companySnapshot: await getCompanySnapshot(companyId),
@@ -214,8 +246,9 @@ function createInvoiceForCustomer(req, res, next) {
         notes: req.body.notes,
         terms: normalizeTerms(req.body.terms),
         dueDate: req.body.dueDate ? new Date(String(req.body.dueDate)) : undefined,
-        paymentStatus,
-        status: paymentStatus === 'PAID' ? 'paid' : 'issued',
+        payments,
+        paymentStatus: effectiveStatus,
+        status: effectiveStatus === 'PAID' ? 'paid' : 'issued',
       });
       res.status(201).json({ success: true, data: invoice });
     })
@@ -287,6 +320,17 @@ function deleteInvoice(req, res, next) {
 function updateInvoicePaymentStatus(req, res, next) {
   Promise.resolve()
     .then(async () => {
+      if (Array.isArray(req.body.payments)) {
+        const invoice = await Invoice.findOne({ _id: req.params.id, ...companyQuery(req.query.companyId) });
+        if (!invoice) return res.status(404).json({ success: false, message: 'Invoice not found' });
+        const payments = normalizePayments(req.body.payments, invoice.totalAmount);
+        const paid = round2(payments.reduce((sum, payment) => sum + payment.amount, 0));
+        invoice.payments = payments;
+        invoice.paymentStatus = paid >= invoice.totalAmount ? 'PAID' : 'UNPAID';
+        invoice.status = invoice.paymentStatus === 'PAID' ? 'paid' : 'issued';
+        await invoice.save();
+        return res.json({ success: true, data: invoice });
+      }
       const paymentStatus = String(req.body.paymentStatus || '').toUpperCase();
       if (!['PAID', 'UNPAID'].includes(paymentStatus)) {
         res.status(400).json({ success: false, message: 'Payment status must be PAID or UNPAID' });

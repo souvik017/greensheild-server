@@ -2,7 +2,7 @@ const { Router } = require('express');
 const { authMiddleware } = require('../middleware/authMiddleware');
 const {
   getCompanies, updateCompanyProfile, getCustomers, getQuotations, createQuotation, deleteQuotation,
-  updateQuotationStatus,
+  updateQuotationStatus, updateQuotationDocument,
   getInventory, createInventoryItem, updateInventoryItem, addInventoryMovement,
   createExpense, getExpenses, updateExpense, deleteExpense,
 } = require('../controllers/businessController');
@@ -14,6 +14,7 @@ router.get('/admin/customers', authMiddleware, getCustomers);
 router.get('/admin/quotations', authMiddleware, getQuotations);
 router.post('/admin/quotations', authMiddleware, createQuotation);
 router.patch('/admin/quotations/:id/status', authMiddleware, updateQuotationStatus);
+router.patch('/admin/quotations/:id/document', authMiddleware, updateQuotationDocument);
 router.delete('/admin/quotations/:id', authMiddleware, deleteQuotation);
 router.get('/admin/inventory', authMiddleware, getInventory);
 router.post('/admin/inventory', authMiddleware, createInventoryItem);

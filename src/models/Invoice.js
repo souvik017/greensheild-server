@@ -21,6 +21,7 @@ const invoiceItemSchema = new mongoose.Schema({
   unitPrice: { type: Number, required: true, min: 0 },
   amount: { type: Number, default: 0 },
   serviceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Service' },
+  hsnSac: { type: String, trim: true },
 });
 
 const invoiceSchema = new mongoose.Schema(
@@ -52,6 +53,7 @@ const invoiceSchema = new mongoose.Schema(
     gstAmount: { type: Number, default: 0, min: 0 },
     gstNumber: { type: String },
     totalAmount: { type: Number, required: true, min: 0 },
+    payments: [{ date: { type: Date, required: true }, mode: { type: String, required: true, trim: true }, amount: { type: Number, required: true, min: 0.01 } }],
     notes: { type: String },
     terms: { type: [String] },
     dueDate: { type: Date },

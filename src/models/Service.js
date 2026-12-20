@@ -32,6 +32,7 @@ const serviceSchema = new mongoose.Schema(
         'maintenance',
       ],
     },
+    hsnSac: { type: String, trim: true, default: '' },
     icon: { type: String, required: true },
     shortDescription: { type: String, required: true },
     shortDescriptionBn: { type: String },
