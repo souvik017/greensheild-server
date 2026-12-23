@@ -26,7 +26,7 @@ async function getCompanies(req, res, next) {
   try {
     const saved = await CompanyProfile.find().lean();
     const byId = new Map(saved.map((profile) => [profile.companyId, profile]));
-    res.json({ success: true, data: COMPANIES.map((company) => ({ ...company, ...(byId.get(company.id) || {}) })) });
+    res.json({ success: true, data: COMPANIES.map((company) => ({ ...company, ...(byId.get(company.id) || {}), ...(company.id === 'greenshield-pest' ? { email: company.email } : {}) })) });
   } catch (error) { next(error); }
 }
 
@@ -66,7 +66,7 @@ function updateCompanyProfile(req, res, next) {
 async function companySnapshot(companyId) {
   const defaults = getCompany(companyId);
   const saved = await CompanyProfile.findOne({ companyId }).lean();
-  return { ...defaults, ...(saved || {}) };
+  return { ...defaults, ...(saved || {}), ...(companyId === 'greenshield-pest' ? { email: defaults.email } : {}) };
 }
 
 function getCustomers(req, res, next) {

@@ -13,7 +13,7 @@ const COMPANIES = [
     name: 'GreenShield Pest Control',
     website: 'greenshieldhomesolutions.in/pest-control',
     phone: '+91 8282050022',
-    email: 'greenshieldhomesolutions@gmail.com',
+    email: 'gspc@greenshieldpestcontrol.in',
     address: 'Kolkata, West Bengal, India',
     gstin: '',
   },
